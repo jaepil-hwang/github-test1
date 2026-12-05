@@ -18,9 +18,9 @@ jobs:
         working-directory: kiwoom_auto_trader_starter
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
       - name: Install validation dependencies
@@ -33,3 +33,4 @@ jobs:
         run: python validate_audit_consistency.py
       - name: Run read-only V110 verifier
         run: python verify_kiwoom_v110_readonly.py
+
