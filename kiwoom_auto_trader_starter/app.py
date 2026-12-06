@@ -409,14 +409,38 @@ def get_daily_history_with_retry(code, token, base_date, max_attempts=4):
     raise RuntimeError("일봉 조회 재시도 횟수를 초과했습니다.")
 
 
-def analyze_real_history(code, name, rows, budget, target_pct, stop_pct):
+def _is_strategy_entry_signal(strategy_name, close, rsi, macd, macd_signal, previous_macd, previous_macd_signal, bb_mid, bb_upper):
+    required = [close, rsi, macd, macd_signal]
+    if any(value is None or pd.isna(value) for value in required):
+        return False
+    cross_up = (
+        previous_macd is not None
+        and previous_macd_signal is not None
+        and not pd.isna(previous_macd)
+        and not pd.isna(previous_macd_signal)
+        and previous_macd <= previous_macd_signal
+        and macd > macd_signal
+    )
+    if strategy_name == "추세 돌파":
+        return bb_upper is not None and not pd.isna(bb_upper) and cross_up and close > bb_upper and rsi < 75
+    if strategy_name == "눌림목":
+        return bb_mid is not None and not pd.isna(bb_mid) and bb_mid > 0 and bb_mid <= close <= bb_mid * 1.02 and macd > macd_signal and 40 <= rsi <= 65
+    return bb_mid is not None and not pd.isna(bb_mid) and cross_up and close > bb_mid and 40 <= rsi <= 70
+
+
+def analyze_real_history(code, name, rows, budget, target_pct, stop_pct, strategy_name="복합 전략"):
     """실제 일봉만으로 기술 지표를 계산합니다. 데이터가 부족하면 신호를 만들지 않습니다."""
     df = pd.DataFrame(rows).copy()
     if df.empty or "close" not in df or len(df) < 5:
-        return {"종목명": name, "종목코드": code, "분석상태": "데이터 부족", "최근 종가": None, "5일선": None, "20일선": None, "60일선": None, "RSI(14)": None, "20일 수익률(%)": None, "최근 거래량": None, "20일 평균 거래량": None, "참고 의견": "유효한 일봉 5개 이상 필요", "예산 기준 수량": None}
+        return {"종목명": name, "종목코드": code, "분석상태": "데이터 부족", "최근 종가": None, "5일선": None, "20일선": None, "60일선": None, "RSI(14)": None, "20일 수익률(%)": None, "최근 거래량": None, "20일 평균 거래량": None, "참고 의견": "유효한 일봉 5개 이상 필요", "매수가 참고(원)": None, "목표가 참고(원)": None, "손실 기준가 참고(원)": None, "예산 기준 수량": None}
     close = pd.to_numeric(df["close"], errors="coerce")
     volume = pd.to_numeric(df.get("volume", pd.Series(index=df.index, dtype=float)), errors="coerce")
     df = df.loc[close.notna() & (close > 0)].copy()
+    if df.empty:
+        return {"종목명": name, "종목코드": code, "분석상태": "데이터 부족", "최근 종가": None, "5일선": None, "20일선": None, "60일선": None, "RSI(14)": None, "20일 수익률(%)": None, "최근 거래량": None, "20일 평균 거래량": None, "참고 의견": "유효한 양수 종가가 없습니다", "매수가 참고(원)": None, "목표가 참고(원)": None, "손실 기준가 참고(원)": None, "예산 기준 수량": None}
+    if "date" in df:
+        df["date"] = df["date"].astype(str)
+        df = df.drop_duplicates(subset=["date"]).sort_values("date").reset_index(drop=True)
     close = pd.to_numeric(df["close"], errors="coerce")
     volume = pd.to_numeric(df.get("volume", pd.Series(index=df.index, dtype=float)), errors="coerce")
     last = float(close.iloc[-1])
@@ -480,24 +504,26 @@ def analyze_real_history(code, name, rows, budget, target_pct, stop_pct):
 
     latest_volume = float(volume.iloc[-1]) if len(volume) and pd.notna(volume.iloc[-1]) else None
     avg_volume20 = float(volume.tail(20).mean()) if len(volume) >= 20 and volume.tail(20).notna().any() else None
-    if ma20 is None or rsi is None:
+    previous_macd = float(macd_line.iloc[-2]) if len(macd_line) >= 2 and pd.notna(macd_line.iloc[-2]) else None
+    previous_macd_signal = float(macd_signal.iloc[-2]) if len(macd_signal) >= 2 and pd.notna(macd_signal.iloc[-2]) else None
+    strategy_band_ready = bb_upper is not None if strategy_name == "추세 돌파" else bb_mid is not None
+    indicators_ready = rsi is not None and macd_value is not None and macd_signal_value is not None and strategy_band_ready
+    if not indicators_ready:
         signal = "데이터 더 필요"
-        status = "일봉 20개 및 RSI 계산 데이터 필요"
-    elif last > ma20 and (ma5 is not None and ma5 > ma20) and 45 <= rsi <= 68:
-        signal = "상승 추세 관찰"
-        status = "참고 신호(매수 지시 아님)"
-    elif last < ma20 and rsi < 35:
-        signal = "약세·과매도 주의"
-        status = "참고 신호(반등 보장 아님)"
-    elif rsi >= 70:
-        signal = "과열 가능성 주의"
-        status = "참고 신호"
+        status = "전략 지표 계산에 필요한 일봉 데이터 부족"
+        entry_price = target_price = stop_price = None
+        shares = None
     else:
-        signal = "중립·추가 확인"
-        status = "참고 신호"
-    shares = int(budget // last) if last > 0 else None
-    stop_price = round(last * (1 - stop_pct / 100))
-    target_price = round(last * (1 + target_pct / 100))
+        entry_signal = _is_strategy_entry_signal(
+            strategy_name, last, rsi, macd_value, macd_signal_value,
+            previous_macd, previous_macd_signal, bb_mid, bb_upper,
+        )
+        signal = "매수 신호 후보" if entry_signal else "조건 미충족"
+        status = "규칙 기반 참고 신호(주문 미전송)"
+        entry_price = int(round(last)) if entry_signal else None
+        target_price = round(entry_price * (1 + target_pct / 100)) if entry_price is not None else None
+        stop_price = round(entry_price * (1 - stop_pct / 100)) if entry_price is not None else None
+        shares = int(budget // entry_price) if entry_price else None
     return {
         "종목명": name, "종목코드": code, "분석상태": status, "기준일": str(df["date"].iloc[-1]) if "date" in df else "",
         "최근 종가": int(last), "5일선": round(ma5, 2) if ma5 is not None else None,
@@ -507,8 +533,8 @@ def analyze_real_history(code, name, rows, budget, target_pct, stop_pct):
         "볼린저 밴드 위치": bb_position,
         "최근 거래량": int(latest_volume) if latest_volume is not None else None,
         "20일 평균 거래량": int(avg_volume20) if avg_volume20 is not None else None,
-        "참고 의견": signal, "목표가 참고(원)": target_price, "손실 기준가 참고(원)": stop_price,
-        "예산 기준 수량": shares, "예상 매수금액(원)": shares * int(last) if shares is not None else None,
+        "참고 의견": signal, "매수가 참고(원)": entry_price, "목표가 참고(원)": target_price, "손실 기준가 참고(원)": stop_price,
+        "예산 기준 수량": shares, "예상 매수금액(원)": shares * entry_price if shares is not None and entry_price is not None else None,
         # 상세 지표 수치는 요청에 따라 예상 매수금액 뒤쪽에 배치
         "MACD(12,26)": round(macd_value, 3) if macd_value is not None else None,
         "MACD 시그널(9)": round(macd_signal_value, 3) if macd_signal_value is not None else None,
@@ -586,21 +612,23 @@ def backtest_history(code, name, rows, budget, target_pct, stop_pct, strategy_na
                 position = None
 
         # 전날까지 계산된 신호로 다음 날 시가 매수. 전략별 조건을 명시적으로 정의합니다.
-        if position is None and pd.notna(prev["macd"]) and pd.notna(prev["macd_signal"]) and pd.notna(prev["bb_mid"]) and pd.notna(prev["rsi"]):
-            prev2 = df.iloc[i - 2] if i >= 2 else None
-            cross_up = (prev2 is not None and pd.notna(prev2["macd"]) and pd.notna(prev2["macd_signal"])
-                        and prev2["macd"] <= prev2["macd_signal"] and prev["macd"] > prev["macd_signal"])
-            if strategy_name == "추세 돌파":
-                buy_signal = cross_up and prev["close"] > prev["bb_upper"] and prev["rsi"] < 75
-            elif strategy_name == "눌림목":
-                buy_signal = prev["close"] >= prev["bb_mid"] and prev["close"] <= prev["bb_mid"] * 1.02 and prev["macd"] > prev["macd_signal"] and 40 <= prev["rsi"] <= 65
-            else:
-                buy_signal = cross_up and prev["close"] > prev["bb_mid"] and 40 <= prev["rsi"] <= 70
-            if buy_signal and op > 0:
-                shares = int(budget // op)
-                if shares > 0:
-                    position = {"entry_date": date, "entry_price": op, "shares": shares,
-                                "stop_price": op * (1 - stop_pct / 100), "target_price": op * (1 + target_pct / 100)}
+        prev2 = df.iloc[i - 2] if i >= 2 else None
+        buy_signal = _is_strategy_entry_signal(
+            strategy_name,
+            prev["close"],
+            prev["rsi"],
+            prev["macd"],
+            prev["macd_signal"],
+            prev2["macd"] if prev2 is not None else None,
+            prev2["macd_signal"] if prev2 is not None else None,
+            prev["bb_mid"],
+            prev["bb_upper"],
+        )
+        if position is None and buy_signal and op > 0:
+            shares = int(budget // op)
+            if shares > 0:
+                position = {"entry_date": date, "entry_price": op, "shares": shares,
+                            "stop_price": op * (1 - stop_pct / 100), "target_price": op * (1 + target_pct / 100)}
 
     # 마지막 날짜 종가로 열린 포지션을 청산해 미실현 손익이 빠지지 않게 합니다.
     if position is not None:
@@ -867,7 +895,7 @@ if st.button("실제 일봉 분석 실행", type="primary", key="run_real_analys
                     code = str(item["code"])
                     try:
                         history = get_daily_history_with_retry(code, token, base_date)
-                        analysis_rows.append(analyze_real_history(code, item["name"], history, budget, target_pct, stop_pct))
+                        analysis_rows.append(analyze_real_history(code, item["name"], history, budget, target_pct, stop_pct, strategy))
                     except Exception as exc:
                         analysis_rows.append({"종목명": item["name"], "종목코드": code, "분석상태": "분석 실패", "참고 의견": f"일봉 데이터를 가져오지 못했습니다: {exc}"})
             analysis_time = datetime.now(ZoneInfo("Asia/Seoul")).isoformat(timespec="microseconds")
@@ -997,9 +1025,9 @@ if "log" not in st.session_state:
 
 approval_candidates = st.session_state.get("real_analysis_rows", [])
 for result in approval_candidates:
-    if result.get("참고 의견") == "상승 추세 관찰":
+    if result.get("참고 의견") == "매수 신호 후보":
         with st.container(border=True):
-            st.write(f'**{result["종목명"]} ({result["종목코드"]})** — 실제 일봉 기반 참고 신호: 상승 추세 관찰')
+            st.write(f'**{result["종목명"]} ({result["종목코드"]})** — 규칙 기반 매수 신호 후보')
             st.write("자동 주문은 실행되지 않습니다. 아래 버튼은 사용자 검토 기록만 저장합니다.")
             if st.button(f'검토 승인 기록: {result["종목명"]}', key=f'approve_{result["종목코드"]}'):
                 st.session_state.log.append({
@@ -1017,6 +1045,8 @@ if st.session_state.log:
     st.dataframe(pd.DataFrame(st.session_state.log), use_container_width=True, hide_index=True)
 
 st.markdown("### 개발 단계\n1. 인증 및 기본정보 조회\n2. 종목 검색 및 중복 방지 등록\n3. 등록 종목 시세 조회\n4. 실제 일봉 기술지표 분석(MA·RSI·MACD·볼린저 밴드)\n5. 과거 일봉 기반 가상 매매 검증(실주문 없음)")
+
+
 
 
 
