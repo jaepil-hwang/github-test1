@@ -49,13 +49,20 @@ class Holding:
 
 @dataclass(frozen=True)
 class AccountSnapshot:
-    """Fresh broker-derived state; do not construct this from UI-only values."""
+    """Fresh broker-derived state; never populate from UI-only or partial data.
+
+    ``complete`` must be true only after cash, holdings, all pages of open orders,
+    and today's realized/unrealized P&L were fetched and validated successfully.
+    The REST account reader is deliberately not enabled until those response
+    schemas are verified against Kiwoom's current official guide.
+    """
 
     observed_at: datetime
     available_cash_krw: int
     holdings: Mapping[str, Holding]
     pending_buy_values_krw: Mapping[str, int]
     daily_pnl_krw: int
+    complete: bool = False
 
 
 @dataclass(frozen=True)
@@ -170,6 +177,8 @@ def validate_order(intent: OrderIntent, policy: OrderPolicy, account: AccountSna
 
     current_time = now or datetime.now(timezone.utc)
     observed_at = account.observed_at
+    if account.complete is not True:
+        raise OrderRejected("계좌·현금·보유·미체결·당일 손익 자료가 모두 검증되지 않아 주문을 중단합니다.")
     if observed_at.tzinfo is None or current_time.tzinfo is None:
         raise OrderRejected("계좌 스냅샷 시각은 시간대를 포함해야 합니다.")
     age_seconds = (current_time - observed_at).total_seconds()
@@ -188,6 +197,12 @@ def validate_order(intent: OrderIntent, policy: OrderPolicy, account: AccountSna
         raise OrderRejected("계좌 스냅샷의 현금·보유 데이터가 올바르지 않습니다.")
     if any(type(value) is not int or value < 0 for value in account.pending_buy_values_krw.values()):
         raise OrderRejected("미체결 매수금액 스냅샷이 올바르지 않습니다.")
+    for symbol, holding_item in account.holdings.items():
+        if _normalize_symbol(symbol) != symbol or holding_item.pending_sell_quantity > holding_item.quantity:
+            raise OrderRejected("보유 종목코드 또는 매도 미체결 수량이 일치하지 않습니다.")
+    for symbol, pending_value in account.pending_buy_values_krw.items():
+        if _normalize_symbol(symbol) != symbol or type(pending_value) is not int:
+            raise OrderRejected("미체결 매수 종목코드 또는 주문 금액이 올바르지 않습니다.")
 
     holding = account.holdings.get(intent.symbol)
     if intent.side == "BUY":
