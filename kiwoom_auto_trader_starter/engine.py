@@ -19,6 +19,20 @@ def default_watchlist():
     return []
 
 
+def analyze_stock(code, name, strategy, budget):
+    """Keep archived demo imports working without generating synthetic trade signals."""
+    return {
+        "종목명": name,
+        "종목코드": code,
+        "기준가(데모)": "비활성",
+        "신호": "사용 중지",
+        "점수": 0,
+        "근거": "가상 가격 기반 데모 분석은 비활성화했습니다. 현재 app.py의 키움 일봉 분석을 사용하세요.",
+        "예상 수량(참고)": "미계산",
+        "상태": "가상 데이터 분석 및 주문 비활성화",
+    }
+
+
 def load_watchlist(path):
     """Load a watchlist and fail closed when its contents are corrupt."""
     target = Path(path)
