@@ -11,7 +11,9 @@ import pandas as pd
 import requests
 import streamlit as st
 
-from engine import load_watchlist, save_watchlist, default_watchlist
+from engine import (load_watchlist, save_watchlist, default_watchlist,
+                    load_trading_settings, save_trading_settings,
+                    append_analysis_report, load_analysis_reports)
 
 BASE_URL = "https://mockapi.kiwoom.com"
 _KIWOOM_RATE_LOCK = threading.Lock()
@@ -52,6 +54,8 @@ DATA = Path("data")
 DATA.mkdir(exist_ok=True)
 WATCHFILE = DATA / "watchlist.json"
 ARCHIVEFILE = DATA / "watchlist_archive.json"
+TRADING_SETTINGS_FILE = DATA / "trading_settings.json"
+ANALYSIS_REPORT_FILE = DATA / "analysis_reports.json"
 BACKTEST_HISTORY_FILE = DATA / "backtest_trade_history.json"
 
 def load_backtest_history():
@@ -636,13 +640,30 @@ if "stock_search_results" not in st.session_state:
 if "stock_search_query" not in st.session_state:
     st.session_state.stock_search_query = ""
 
+trading_settings = load_trading_settings(TRADING_SETTINGS_FILE)
+strategy_options = ["복합 전략", "추세 돌파", "눌림목"]
 with st.sidebar:
-    strategy = st.selectbox("매매 전략", ["복합 전략", "추세 돌파", "눌림목"])
-    budget = st.number_input("종목별 매수 한도(원)", 100000, 100000000, 1000000, 100000)
-    target_pct = st.number_input("목표 수익률(%)", 0.5, 30.0, 5.0, 0.5)
-    stop_pct = st.number_input("손실 제한 기준(%)", 0.5, 20.0, 3.0, 0.5)
+    strategy = st.selectbox("매매 전략", strategy_options, index=strategy_options.index(trading_settings["strategy"]))
+    budget = st.number_input("종목별 매수 한도(원)", 100000, 100000000, int(trading_settings["budget_krw"]), 100000)
+    target_pct = st.number_input("목표 수익률(%)", 0.5, 30.0, float(trading_settings["target_pct"]), 0.5)
+    stop_pct = st.number_input("손실 제한 기준(%)", 0.5, 20.0, float(trading_settings["stop_pct"]), 0.5)
+    st.caption("아래 위험 한도는 모의 자동주문용 초기 설정이며, 현재 버전은 주문을 전송하지 않습니다.")
+    max_positions = st.number_input("최대 동시 보유 종목", 1, 20, int(trading_settings["max_positions"]), 1)
+    max_total_exposure = st.number_input("총 투자 한도(원)", 100000, 100000000, int(trading_settings["max_total_exposure_krw"]), 100000)
+    max_daily_loss = st.number_input("일일 손실 중단 한도(원, 0=중단)", 0, 100000000, int(trading_settings["max_daily_loss_krw"]), 10000)
+    if st.button("매매 설정 저장", key="save_trading_settings"):
+        save_trading_settings(TRADING_SETTINGS_FILE, {
+            "strategy": strategy,
+            "budget_krw": int(budget),
+            "target_pct": float(target_pct),
+            "stop_pct": float(stop_pct),
+            "max_positions": int(max_positions),
+            "max_total_exposure_krw": int(max_total_exposure),
+            "max_daily_loss_krw": int(max_daily_loss),
+        })
+        st.success("매매 설정을 저장했습니다.")
     use_api = st.checkbox("키움 모의투자 API 시세 조회 사용", value=True)
-    st.warning("가상 매매 검증은 과거 데이터 시뮬레이션입니다. 실제/모의 주문을 전송하지 않습니다.")
+    st.warning("현재 버전은 과거 데이터 검증만 합니다. 실제/모의 주문은 전송하지 않습니다.")
 
 st.subheader("1. 종목 등록")
 st.caption("종목명 또는 6자리 종목코드 중 하나만 입력한 뒤 검색하세요. 실제 키움 종목정보 목록에서 검색합니다.")
@@ -849,8 +870,24 @@ if st.button("실제 일봉 분석 실행", type="primary", key="run_real_analys
                         analysis_rows.append(analyze_real_history(code, item["name"], history, budget, target_pct, stop_pct))
                     except Exception as exc:
                         analysis_rows.append({"종목명": item["name"], "종목코드": code, "분석상태": "분석 실패", "참고 의견": f"일봉 데이터를 가져오지 못했습니다: {exc}"})
+            analysis_time = datetime.now(ZoneInfo("Asia/Seoul")).isoformat(timespec="microseconds")
+            report = {
+                "analysis_id": hashlib.sha256(f"{analysis_time}|{strategy}|{budget}|{target_pct}|{stop_pct}".encode("utf-8")).hexdigest(),
+                "analyzed_at": analysis_time,
+                "strategy": strategy,
+                "budget_krw": int(budget),
+                "target_pct": float(target_pct),
+                "stop_pct": float(stop_pct),
+            "max_positions": int(max_positions),
+            "max_total_exposure_krw": int(max_total_exposure),
+            "max_daily_loss_krw": int(max_daily_loss),
+                "data_source": "Kiwoom mock API daily candles",
+                "symbols": analysis_rows,
+            }
+            append_analysis_report(ANALYSIS_REPORT_FILE, report)
             st.session_state["real_analysis_rows"] = analysis_rows
-            st.session_state["real_analysis_time"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            st.session_state["real_analysis_time"] = analysis_time
+            st.session_state["real_analysis_report"] = report
         except Exception as exc:
             st.error(f"실제 일봉 분석을 시작하지 못했습니다: {exc}")
 if "real_analysis_rows" in st.session_state:
@@ -860,6 +897,21 @@ if "real_analysis_rows" in st.session_state:
 else:
     st.info("‘실제 일봉 분석 실행’을 누르면 일봉 데이터를 조회합니다. 과거 데이터가 충분하지 않거나 API에서 제공되지 않으면 해당 종목은 분석 불가로 표시됩니다.")
 
+with st.expander("저장된 분석 리포트", expanded=False):
+    saved_reports = load_analysis_reports(ANALYSIS_REPORT_FILE)
+    if saved_reports:
+        st.caption(f"최근 {len(saved_reports)}개 분석 실행 기록을 보관합니다.")
+        latest_report = saved_reports[-1]
+        st.write(f"최근 분석 시각: {latest_report['analyzed_at']} · 전략: {latest_report['strategy']}")
+        st.dataframe(pd.DataFrame(latest_report["symbols"]), use_container_width=True, hide_index=True)
+        st.download_button(
+            "전체 분석 리포트 JSON 다운로드",
+            data=json.dumps(saved_reports, ensure_ascii=False, indent=2).encode("utf-8"),
+            file_name="kiwoom_analysis_reports.json",
+            mime="application/json",
+        )
+    else:
+        st.info("아직 저장된 분석 리포트가 없습니다.")
 st.subheader("4. 과거 데이터 기반 가상 매매 검증")
 st.caption("매수·매도 조건과 손익 시뮬레이션을 결합합니다. 신호는 전 거래일 데이터로 판단하고 다음 거래일 시가에 체결하는 가정이며, 수수료·세금·슬리피지는 제외합니다. 실제 주문은 전송하지 않습니다.")
 if st.button("가상 매매 검증 실행", type="primary", key="run_backtest", disabled=not use_api):
@@ -965,4 +1017,9 @@ if st.session_state.log:
     st.dataframe(pd.DataFrame(st.session_state.log), use_container_width=True, hide_index=True)
 
 st.markdown("### 개발 단계\n1. 인증 및 기본정보 조회\n2. 종목 검색 및 중복 방지 등록\n3. 등록 종목 시세 조회\n4. 실제 일봉 기술지표 분석(MA·RSI·MACD·볼린저 밴드)\n5. 과거 일봉 기반 가상 매매 검증(실주문 없음)")
+
+
+
+
+
 
