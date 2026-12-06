@@ -14,6 +14,7 @@ import streamlit as st
 from engine import (load_watchlist, save_watchlist, default_watchlist,
                     load_trading_settings, save_trading_settings,
                     append_analysis_report, load_analysis_reports)
+from order_engine import build_entry_intent, OrderRejected
 
 BASE_URL = "https://mockapi.kiwoom.com"
 _KIWOOM_RATE_LOCK = threading.Lock()
@@ -1024,11 +1025,33 @@ if "log" not in st.session_state:
         st.session_state.log = []
 
 approval_candidates = st.session_state.get("real_analysis_rows", [])
+analysis_report = st.session_state.get("real_analysis_report", {})
 for result in approval_candidates:
     if result.get("참고 의견") == "매수 신호 후보":
         with st.container(border=True):
             st.write(f'**{result["종목명"]} ({result["종목코드"]})** — 규칙 기반 매수 신호 후보')
-            st.write("자동 주문은 실행되지 않습니다. 아래 버튼은 사용자 검토 기록만 저장합니다.")
+            try:
+                order_preview = build_entry_intent(
+                    result,
+                    int(budget),
+                    analysis_report.get("analysis_id"),
+                )
+                st.write("모의 주문 계획 미리보기 — 주문은 전송되지 않습니다.")
+                st.json({
+                    "종목코드": order_preview.symbol,
+                    "방향": "매수",
+                    "주문유형": "지정가",
+                    "참고 지정가(원)": order_preview.limit_price_krw,
+                    "예정 수량": order_preview.quantity,
+                    "예정 금액(원)": order_preview.quantity * order_preview.limit_price_krw,
+                    "익절 참고가(원)": result.get("목표가 참고(원)"),
+                    "손절 참고가(원)": result.get("손실 기준가 참고(원)"),
+                    "신호 기준일": result.get("기준일"),
+                })
+            except (OrderRejected, TypeError, ValueError) as exc:
+                st.warning(f"주문 계획을 만들 수 없습니다: {exc}")
+            st.info("키움 계좌의 현금·보유·미체결·당일 손익이 완전히 확인되지 않아 자동 주문은 차단되어 있습니다.")
+            st.write("아래 버튼은 사용자 검토 기록만 저장합니다.")
             if st.button(f'검토 승인 기록: {result["종목명"]}', key=f'approve_{result["종목코드"]}'):
                 st.session_state.log.append({
                     "시간": datetime.now().isoformat(timespec="seconds"),
@@ -1044,7 +1067,7 @@ for result in approval_candidates:
 if st.session_state.log:
     st.dataframe(pd.DataFrame(st.session_state.log), use_container_width=True, hide_index=True)
 
-st.markdown("### 개발 단계\n1. 인증 및 기본정보 조회\n2. 종목 검색 및 중복 방지 등록\n3. 등록 종목 시세 조회\n4. 실제 일봉 기술지표 분석(MA·RSI·MACD·볼린저 밴드)\n5. 과거 일봉 기반 가상 매매 검증(실주문 없음)")
+st.markdown("### 개발 단계\n1. 인증 및 기본정보 조회\n2. 종목 검색 및 중복 방지 등록\n3. 등록 종목 시세 조회\n4. 실제 일봉 기술지표 분석(MA·RSI·MACD·볼린저 밴드)\n5. 과거 일봉 기반 가상 매매 검증(실주문 없음)\n6. 매수 후보별 모의 주문 계획 미리보기(주문 미전송)\n7. 계좌 현금·당일 손익 규격 확인 후 모의 자동 주문 대사 연결")
 
 
 
