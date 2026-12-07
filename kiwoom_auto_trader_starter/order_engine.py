@@ -260,8 +260,18 @@ class OrderLedger:
         return db
 
     def claim(self, intent: OrderIntent) -> bool:
+        """Atomically reserve the single account order slot before network I/O."""
         timestamp = datetime.now(timezone.utc).isoformat()
         with self._connect() as db:
+            # Serialize competing Streamlit sessions/workers before checking the
+            # account-wide slot. A read-then-insert without this lock can race.
+            db.execute("BEGIN IMMEDIATE")
+            blocking = db.execute(
+                "SELECT 1 FROM orders WHERE state NOT IN (?, ?, ?) LIMIT 1",
+                (OrderState.FILLED.value, OrderState.CANCELLED.value, OrderState.REJECTED.value),
+            ).fetchone()
+            if blocking:
+                return False
             cursor = db.execute(
                 """INSERT OR IGNORE INTO orders
                    (idempotency_key, signal_id, symbol, side, quantity, price_type, limit_price_krw,
@@ -276,22 +286,52 @@ class OrderLedger:
     def set_state(self, intent: OrderIntent, state: OrderState, order_number: str | None = None, response: dict | None = None):
         timestamp = datetime.now(timezone.utc).isoformat()
         encoded = json.dumps(response, ensure_ascii=False) if response is not None else None
+        allowed_transitions = {
+            OrderState.SUBMITTING: {OrderState.ACCEPTED, OrderState.REJECTED, OrderState.UNKNOWN},
+            OrderState.UNKNOWN: {
+                OrderState.UNKNOWN, OrderState.ACCEPTED, OrderState.PARTIALLY_FILLED,
+                OrderState.FILLED, OrderState.CANCELLED, OrderState.REJECTED,
+            },
+            OrderState.ACCEPTED: {
+                OrderState.ACCEPTED, OrderState.PARTIALLY_FILLED, OrderState.FILLED,
+                OrderState.CANCELLED, OrderState.REJECTED, OrderState.UNKNOWN,
+            },
+            OrderState.PARTIALLY_FILLED: {
+                OrderState.PARTIALLY_FILLED, OrderState.FILLED,
+                OrderState.CANCELLED, OrderState.UNKNOWN,
+            },
+            OrderState.FILLED: set(),
+            OrderState.CANCELLED: set(),
+            OrderState.REJECTED: set(),
+        }
         with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT state FROM orders WHERE idempotency_key=?",
+                (intent.idempotency_key,),
+            ).fetchone()
+            if row is None:
+                raise RuntimeError("주문 원장을 갱신할 수 없습니다.")
+            try:
+                current_state = OrderState(row[0])
+            except ValueError as exc:
+                raise RuntimeError("주문 원장의 상태가 올바르지 않아 변경을 중단합니다.") from exc
+            if state not in allowed_transitions[current_state]:
+                raise RuntimeError(f"허용되지 않은 주문 상태 변경입니다: {current_state.value} -> {state.value}")
             cursor = db.execute(
-                "UPDATE orders SET state=?, order_number=?, updated_at=?, response_json=? WHERE idempotency_key=?",
+                "UPDATE orders SET state=?, order_number=COALESCE(?, order_number), updated_at=?, response_json=COALESCE(?, response_json) WHERE idempotency_key=?",
                 (state.value, order_number, timestamp, encoded, intent.idempotency_key),
             )
             if cursor.rowcount != 1:
                 raise RuntimeError("주문 원장을 갱신할 수 없습니다.")
 
     def unresolved(self) -> list[dict]:
-        """List orders needing broker reconciliation before any further order."""
+        """Return all non-terminal rows; corrupt/unknown states block new orders."""
         with self._connect() as db:
             db.row_factory = sqlite3.Row
             rows = db.execute(
-                "SELECT * FROM orders WHERE state IN (?, ?, ?, ?) ORDER BY updated_at",
-                (OrderState.SUBMITTING.value, OrderState.UNKNOWN.value,
-                 OrderState.ACCEPTED.value, OrderState.PARTIALLY_FILLED.value),
+                "SELECT * FROM orders WHERE state NOT IN (?, ?, ?) ORDER BY updated_at",
+                (OrderState.FILLED.value, OrderState.CANCELLED.value, OrderState.REJECTED.value),
             ).fetchall()
         return [dict(row) for row in rows]
 
@@ -310,6 +350,8 @@ class KiwoomMockOrderGateway:
         if self.ledger.unresolved():
             raise OrderRejected("미확정 주문이 있습니다. 미체결·체결내역을 대조하기 전에는 신규 주문을 막습니다.")
         if not self.ledger.claim(intent):
+            if self.ledger.unresolved():
+                raise OrderRejected("다른 주문이 처리 중입니다. 계좌 대사 전에는 신규 주문을 막습니다.")
             raise OrderRejected("동일 신호의 주문 요청을 이미 기록했습니다.")
 
         payload = {
