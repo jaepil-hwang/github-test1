@@ -30,7 +30,7 @@ class PartialAccountState:
     observed_at: datetime
     holdings: dict[str, dict[str, int]]
     pending_orders: tuple[dict[str, Any], ...]
-    available_cash_krw: int
+    available_cash_krw: int | None
     daily_pnl_krw: int | None
     complete: bool = False
     omitted_empty_lists: tuple[str, ...] = ()
@@ -109,17 +109,19 @@ class KiwoomMockAccountReader:
         raise AccountReadError(f"{api_id} 연속조회가 {self.max_pages}페이지 안에 끝나지 않았습니다.")
 
     def _fetch_orderable_cash(self) -> int:
-        """Read kt00001's broker-reported cash order limit without enabling orders."""
+        """Read kt00001's 100%-margin cash-only order limit without enabling orders."""
         values: list[int] = []
         cont_yn, next_key = "N", ""
         for _ in range(self.max_pages):
             payload, cont_yn, next_key = self._post_page(
                 "kt00001", {"qry_tp": "2"}, cont_yn, next_key
             )
-            values.append(_number(payload.get("ord_alow_amt"), "주문가능금액", allow_zero=True))
+            values.append(
+                _number(payload.get("100stk_ord_alow_amt"), "현금 100% 주문가능금액", allow_zero=True)
+            )
             if cont_yn == "N":
                 if len(set(values)) != 1:
-                    raise AccountReadError("예수금 연속조회 페이지의 주문가능금액이 서로 다릅니다.")
+                    raise AccountReadError("예수금 연속조회 페이지의 현금 주문가능금액이 서로 다릅니다.")
                 return values[0]
         raise AccountReadError(f"kt00001 연속조회가 {self.max_pages}페이지 안에 끝나지 않았습니다.")
 
@@ -147,10 +149,15 @@ class KiwoomMockAccountReader:
         order_rows = self._fetch_all(
             "ka10075", {"all_stk_tp": "0", "trde_tp": "0", "stex_tp": "1"}, "oso"
         )
-        available_cash = self._fetch_orderable_cash()
-        incomplete_reasons = [
+        incomplete_reasons: list[str] = []
+        try:
+            available_cash = self._fetch_orderable_cash()
+        except (AccountReadError, requests.RequestException) as exc:
+            available_cash = None
+            incomplete_reasons.append(f"현금 100% 주문가능금액 조회 불가: {exc}")
+        incomplete_reasons.append(
             "kt00016 평가손익의 모의 계좌 기준을 확인하기 전까지 주문 위험 계산에 사용할 수 없음"
-        ]
+        )
         try:
             daily_pnl = self._fetch_daily_pnl()
         except (AccountReadError, requests.RequestException) as exc:
