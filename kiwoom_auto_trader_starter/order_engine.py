@@ -336,6 +336,70 @@ class OrderLedger:
         return [dict(row) for row in rows]
 
 
+def reconcile_unresolved_orders(local_orders: list[dict], broker_open_orders: list[dict]) -> dict:
+    """Compare ledger rows with a complete broker open-order response, without mutating either.
+
+    An order missing from the open-order list is deliberately left unresolved:
+    this view alone cannot distinguish a fill from a cancellation or rejection.
+    """
+    by_order_number: dict[str, list[dict]] = {}
+    for order in broker_open_orders:
+        number = str(order.get("order_number") or "").strip()
+        if not number:
+            raise OrderRejected("브로커 미체결 목록에 주문번호가 없어 대사를 중단합니다.")
+        by_order_number.setdefault(number, []).append(order)
+
+    rows = []
+    matched_numbers = set()
+    for local in local_orders:
+        number = str(local.get("order_number") or "").strip()
+        common = {
+            "주문번호": number or "미상",
+            "종목코드": local.get("symbol"),
+            "방향": local.get("side"),
+            "로컬 상태": local.get("state"),
+            "대사 결과": "확인 필요",
+        }
+        if not number:
+            common["대사 결과"] = "주문번호 불명 — 주문내역 조회 전 신규 주문 잠금 유지"
+            rows.append(common)
+            continue
+        matches = by_order_number.get(number, [])
+        if not matches:
+            common["대사 결과"] = "미체결 목록에 없음 — 체결·취소·거절 확인 전 잠금 유지"
+            rows.append(common)
+            continue
+        if len(matches) != 1:
+            common["대사 결과"] = "브로커 주문번호 중복 — 수동 확인 필요"
+            rows.append(common)
+            continue
+
+        broker = matches[0]
+        matched_numbers.add(number)
+        expected_price = local.get("limit_price_krw")
+        identity_matches = (
+            broker.get("symbol") == local.get("symbol")
+            and broker.get("side") == local.get("side")
+            and broker.get("ordered_quantity") == local.get("quantity")
+            and (local.get("price_type") != "LIMIT" or broker.get("price_krw") == expected_price)
+        )
+        if not identity_matches:
+            common["대사 결과"] = "종목·방향·수량·가격 불일치 — 자동 상태 변경 금지"
+        elif broker.get("filled_quantity", 0) > 0:
+            common["대사 결과"] = "부분 체결 미체결 상태 확인 — 신규 주문 잠금 유지"
+        else:
+            common["대사 결과"] = "미체결 상태 확인 — 신규 주문 잠금 유지"
+        common["브로커 잔량"] = broker.get("remaining_quantity")
+        common["브로커 누적 체결 수량"] = broker.get("filled_quantity")
+        rows.append(common)
+
+    broker_only = [
+        order for number, orders in by_order_number.items()
+        if number not in matched_numbers for order in orders
+    ]
+    return {"local_reconciliation": rows, "broker_only_orders": broker_only}
+
+
 class KiwoomMockOrderGateway:
     """Sends a single, non-retrying order to the mock endpoint after local checks."""
 
