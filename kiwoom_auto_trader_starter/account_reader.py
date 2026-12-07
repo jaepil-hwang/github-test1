@@ -168,19 +168,29 @@ class KiwoomMockAccountReader:
             order_number = str(row.get("ord_no", "")).strip()
             if not order_number:
                 raise AccountReadError(f"미체결 주문({symbol})에 주문번호가 없습니다.")
+            ordered = _number(row.get("ord_qty"), "주문수량")
             remaining = _number(row.get("oso_qty"), "미체결수량", allow_zero=True)
             price = abs(_number(row.get("ord_pric"), "주문가격", allow_zero=True, allow_signed=True))
-            if remaining <= 0:
+            raw_cumulative_amount = row.get("cntr_tot_amt")
+            cumulative_amount = (
+                _number(raw_cumulative_amount, "누적 체결 금액", allow_zero=True)
+                if raw_cumulative_amount not in (None, "") else None
+            )
+            if remaining <= 0 or remaining > ordered:
                 # A zero remainder should not be listed as open; fail closed on a stale/mixed response.
-                raise AccountReadError(f"미체결 주문({order_number})의 잔량이 0 이하입니다.")
+                raise AccountReadError(f"미체결 주문({order_number})의 주문 수량과 잔량이 일치하지 않습니다.")
             if side == "BUY" and price <= 0:
                 raise AccountReadError(f"미체결 매수({order_number})의 금액 한도를 계산할 수 없습니다.")
             orders.append({
                 "order_number": order_number,
                 "symbol": symbol,
                 "side": side,
+                "order_status": str(row.get("ord_stt", "")).strip(),
+                "ordered_quantity": ordered,
+                "filled_quantity": ordered - remaining,
                 "remaining_quantity": remaining,
                 "price_krw": price,
+                "cumulative_filled_value_krw": cumulative_amount,
                 "remaining_value_krw": remaining * price if side == "BUY" else 0,
             })
         return orders
