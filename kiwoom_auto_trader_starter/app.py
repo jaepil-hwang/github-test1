@@ -14,7 +14,7 @@ import streamlit as st
 from engine import (load_watchlist, save_watchlist, default_watchlist,
                     load_trading_settings, save_trading_settings,
                     append_analysis_report, load_analysis_reports)
-from order_engine import build_entry_intent, OrderRejected
+from order_engine import build_entry_intent, OrderRejected, OrderLedger, reconcile_unresolved_orders
 from account_reader import KiwoomMockAccountReader, AccountReadError
 
 BASE_URL = "https://mockapi.kiwoom.com"
@@ -1027,10 +1027,19 @@ if st.button("모의 잔고·미체결 조회", key="read_mock_account", disable
         try:
             account_token = get_token(account_app_key, account_secret_key)
             partial_account = KiwoomMockAccountReader(account_token).fetch()
+            ledger_path = DATA / "orders.sqlite3"
+            local_unresolved_orders = (
+                OrderLedger(ledger_path).unresolved() if ledger_path.is_file() else []
+            )
+            order_reconciliation = reconcile_unresolved_orders(
+                local_unresolved_orders,
+                list(partial_account.pending_orders),
+            )
             st.session_state["mock_account_partial"] = {
                 "observed_at": partial_account.observed_at.isoformat(),
                 "holdings": partial_account.holdings,
                 "pending_orders": list(partial_account.pending_orders),
+                "order_reconciliation": order_reconciliation,
                 "incomplete_reasons": list(partial_account.incomplete_reasons),
             }
             st.success("모의 계좌 조회를 완료했습니다. 이 조회 결과는 자동 주문에 사용할 수 없습니다.")
@@ -1056,6 +1065,18 @@ if account_partial_view:
         st.dataframe(pd.DataFrame(pending_view), use_container_width=True, hide_index=True)
     else:
         st.info("조회된 미체결 주문이 없습니다.")
+    reconciliation_view = account_partial_view.get("order_reconciliation", {})
+    local_reconciliation = reconciliation_view.get("local_reconciliation", [])
+    broker_only_orders = reconciliation_view.get("broker_only_orders", [])
+    st.markdown("**주문 원장 대사**")
+    if local_reconciliation:
+        st.dataframe(pd.DataFrame(local_reconciliation), use_container_width=True, hide_index=True)
+    else:
+        st.info("대조할 로컬 미확정 주문이 없습니다.")
+    if broker_only_orders:
+        st.warning("로컬 주문 원장에서 찾지 못한 브로커 주문이 있습니다. 외부 주문 여부를 확인하세요.")
+        st.dataframe(pd.DataFrame(broker_only_orders), use_container_width=True, hide_index=True)
+    st.caption("미체결 목록에 없는 주문은 체결·취소·거절 중 무엇인지 판정하지 않으며, 로컬 주문 원장의 잠금을 해제하지 않습니다.")
     st.warning("현금과 당일 손익 TR을 연결하기 전까지 계좌 자료는 불완전합니다. 자동 주문은 계속 차단됩니다.")
 else:
     st.info("조회하려면 왼쪽 설정에서 키움 모의투자 API를 켠 뒤 위 버튼을 누르세요.")
