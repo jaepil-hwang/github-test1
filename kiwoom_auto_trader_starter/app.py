@@ -1039,6 +1039,7 @@ if st.button("모의 잔고·미체결 조회", key="read_mock_account", disable
                 "observed_at": partial_account.observed_at.isoformat(),
                 "holdings": partial_account.holdings,
                 "pending_orders": list(partial_account.pending_orders),
+                "available_cash_krw": partial_account.available_cash_krw,
                 "order_reconciliation": order_reconciliation,
                 "omitted_empty_lists": list(partial_account.omitted_empty_lists),
                 "incomplete_reasons": list(partial_account.incomplete_reasons),
@@ -1050,6 +1051,7 @@ if st.button("모의 잔고·미체결 조회", key="read_mock_account", disable
 account_partial_view = st.session_state.get("mock_account_partial")
 if account_partial_view:
     st.caption(f"조회 시각(UTC): {account_partial_view['observed_at']}")
+    st.metric("키움 조회 주문가능금액 (참고)", f"₩{account_partial_view['available_cash_krw']:,}")
     holdings_view = account_partial_view.get("holdings", {})
     if holdings_view:
         st.markdown("**보유 잔고**")
@@ -1085,7 +1087,7 @@ if account_partial_view:
         st.warning("로컬 주문 원장에서 찾지 못한 브로커 주문이 있습니다. 외부 주문 여부를 확인하세요.")
         st.dataframe(pd.DataFrame(broker_only_orders), use_container_width=True, hide_index=True)
     st.caption("미체결 목록에 없는 주문은 체결·취소·거절 중 무엇인지 판정하지 않으며, 로컬 주문 원장의 잠금을 해제하지 않습니다.")
-    st.warning("현금과 당일 손익 TR을 연결하기 전까지 계좌 자료는 불완전합니다. 자동 주문은 계속 차단됩니다.")
+    st.warning("주문가능금액 조회만으로는 당일 손익·전체 계좌 상태가 검증되지 않습니다. 자동 주문은 계속 차단됩니다.")
 else:
     st.info("조회하려면 왼쪽 설정에서 키움 모의투자 API를 켠 뒤 위 버튼을 누르세요.")
 
