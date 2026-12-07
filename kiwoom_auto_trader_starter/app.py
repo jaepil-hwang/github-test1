@@ -15,6 +15,7 @@ from engine import (load_watchlist, save_watchlist, default_watchlist,
                     load_trading_settings, save_trading_settings,
                     append_analysis_report, load_analysis_reports)
 from order_engine import build_entry_intent, OrderRejected
+from account_reader import KiwoomMockAccountReader, AccountReadError
 
 BASE_URL = "https://mockapi.kiwoom.com"
 _KIWOOM_RATE_LOCK = threading.Lock()
@@ -1015,7 +1016,51 @@ with st.expander("과거 가상매매 기록 보관함", expanded=False):
     else:
         st.info("아직 저장된 과거 가상매매 기록이 없습니다. 다음 검증 실행부터 자동 보관됩니다.")
 
-st.subheader("5. 사용자 검토 승인 기록")
+st.subheader("5. 모의 계좌 현황 확인 (조회 전용)")
+st.caption("보유 잔고와 미체결 주문만 조회합니다. 주문 제출·취소는 하지 않습니다.")
+if st.button("모의 잔고·미체결 조회", key="read_mock_account", disabled=not use_api):
+    account_app_key = os.getenv("KIWOOM_APP_KEY")
+    account_secret_key = os.getenv("KIWOOM_SECRET_KEY")
+    if not account_app_key or not account_secret_key:
+        st.error("키움 모의투자 API 키 환경변수가 없어 계좌 조회를 시작할 수 없습니다.")
+    else:
+        try:
+            account_token = get_token(account_app_key, account_secret_key)
+            partial_account = KiwoomMockAccountReader(account_token).fetch()
+            st.session_state["mock_account_partial"] = {
+                "observed_at": partial_account.observed_at.isoformat(),
+                "holdings": partial_account.holdings,
+                "pending_orders": list(partial_account.pending_orders),
+                "incomplete_reasons": list(partial_account.incomplete_reasons),
+            }
+            st.success("모의 계좌 조회를 완료했습니다. 이 조회 결과는 자동 주문에 사용할 수 없습니다.")
+        except (AccountReadError, requests.RequestException, RuntimeError, ValueError) as exc:
+            st.error(f"모의 계좌 조회 실패: {exc}")
+
+account_partial_view = st.session_state.get("mock_account_partial")
+if account_partial_view:
+    st.caption(f"조회 시각(UTC): {account_partial_view['observed_at']}")
+    holdings_view = account_partial_view.get("holdings", {})
+    if holdings_view:
+        st.markdown("**보유 잔고**")
+        st.dataframe(
+            pd.DataFrame([{"종목코드": code, **values} for code, values in holdings_view.items()]),
+            use_container_width=True,
+            hide_index=True,
+        )
+    else:
+        st.info("조회된 보유 종목이 없습니다.")
+    pending_view = account_partial_view.get("pending_orders", [])
+    if pending_view:
+        st.markdown("**미체결 주문**")
+        st.dataframe(pd.DataFrame(pending_view), use_container_width=True, hide_index=True)
+    else:
+        st.info("조회된 미체결 주문이 없습니다.")
+    st.warning("현금과 당일 손익 TR을 연결하기 전까지 계좌 자료는 불완전합니다. 자동 주문은 계속 차단됩니다.")
+else:
+    st.info("조회하려면 왼쪽 설정에서 키움 모의투자 API를 켠 뒤 위 버튼을 누르세요.")
+
+st.subheader("6. 사용자 검토 승인 기록")
 st.caption("승인은 기록만 저장하며 증권사 주문은 전송되지 않습니다.")
 if "log" not in st.session_state:
     try:
