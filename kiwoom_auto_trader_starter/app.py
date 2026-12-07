@@ -1040,6 +1040,7 @@ if st.button("모의 잔고·미체결 조회", key="read_mock_account", disable
                 "holdings": partial_account.holdings,
                 "pending_orders": list(partial_account.pending_orders),
                 "order_reconciliation": order_reconciliation,
+                "omitted_empty_lists": list(partial_account.omitted_empty_lists),
                 "incomplete_reasons": list(partial_account.incomplete_reasons),
             }
             st.success("모의 계좌 조회를 완료했습니다. 이 조회 결과는 자동 주문에 사용할 수 없습니다.")
@@ -1065,6 +1066,13 @@ if account_partial_view:
         st.dataframe(pd.DataFrame(pending_view), use_container_width=True, hide_index=True)
     else:
         st.info("조회된 미체결 주문이 없습니다.")
+    omitted_lists = account_partial_view.get("omitted_empty_lists", [])
+    if omitted_lists:
+        st.warning(
+            "키움 성공 응답에서 선택 배열이 생략되어 비어 있는 결과로 표시했습니다. "
+            "목록이 비었다고 확정하지 않으며, 계좌 자료는 자동 주문에 사용할 수 없습니다: "
+            + ", ".join(omitted_lists)
+        )
     reconciliation_view = account_partial_view.get("order_reconciliation", {})
     local_reconciliation = reconciliation_view.get("local_reconciliation", [])
     broker_only_orders = reconciliation_view.get("broker_only_orders", [])
