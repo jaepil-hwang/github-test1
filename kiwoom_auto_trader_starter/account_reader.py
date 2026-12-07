@@ -30,6 +30,7 @@ class PartialAccountState:
     holdings: dict[str, dict[str, int]]
     pending_orders: tuple[dict[str, Any], ...]
     complete: bool = False
+    omitted_empty_lists: tuple[str, ...] = ()
     incomplete_reasons: tuple[str, ...] = (
         "주문 가능 현금 TR 필드 검증 미완료",
         "당일 실현 손익 TR 필드 검증 미완료",
@@ -51,6 +52,7 @@ class KiwoomMockAccountReader:
         self.max_pages = max_pages
         self.session = session or requests
         self._last_request_monotonic = 0.0
+        self._omitted_empty_lists: list[str] = []
 
     def _post_page(self, api_id: str, body: dict[str, str], cont_yn: str, next_key: str):
         # Both read TRs are limited to at most one call per second in the guide.
@@ -91,6 +93,12 @@ class KiwoomMockAccountReader:
         for _ in range(self.max_pages):
             payload, cont_yn, next_key = self._post_page(api_id, body, cont_yn, next_key)
             page_rows = payload.get(list_key)
+            if page_rows is None and not rows and cont_yn == "N":
+                # These response lists are optional. An omitted list on a
+                # successful first/final page is exposed as an unconfirmed
+                # empty result, and the snapshot remains incomplete.
+                self._omitted_empty_lists.append(list_key)
+                return []
             if not isinstance(page_rows, list):
                 raise AccountReadError(f"{api_id} 응답에 {list_key} 목록이 없거나 형식이 다릅니다.")
             if any(not isinstance(row, dict) for row in page_rows):
@@ -101,6 +109,7 @@ class KiwoomMockAccountReader:
         raise AccountReadError(f"{api_id} 연속조회가 {self.max_pages}페이지 안에 끝나지 않았습니다.")
 
     def fetch(self) -> PartialAccountState:
+        self._omitted_empty_lists = []
         holding_rows = self._fetch_all(
             "kt00018", {"qry_tp": "2", "dmst_stex_tp": "KRX"}, "acnt_evlt_remn_indv_tot"
         )
@@ -113,6 +122,7 @@ class KiwoomMockAccountReader:
             observed_at=datetime.now(timezone.utc),
             holdings=holdings,
             pending_orders=tuple(pending_orders),
+            omitted_empty_lists=tuple(self._omitted_empty_lists),
         )
 
     @staticmethod
