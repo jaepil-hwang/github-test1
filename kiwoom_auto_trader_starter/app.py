@@ -1052,7 +1052,11 @@ if st.button("모의 잔고·미체결 조회", key="read_mock_account", disable
 account_partial_view = st.session_state.get("mock_account_partial")
 if account_partial_view:
     st.caption(f"조회 시각(UTC): {account_partial_view['observed_at']}")
-    st.metric("키움 조회 주문가능금액 (참고)", f"₩{account_partial_view['available_cash_krw']:,}")
+    cash_view = account_partial_view.get("available_cash_krw")
+    st.metric(
+        "키움 현금 100% 주문가능금액 (참고)",
+        f"₩{cash_view:,}" if cash_view is not None else "조회 불가",
+    )
     daily_pnl_view = account_partial_view.get("daily_pnl_krw")
     st.metric(
         "키움 조회 당일 평가손익 (검증 전 참고)",
