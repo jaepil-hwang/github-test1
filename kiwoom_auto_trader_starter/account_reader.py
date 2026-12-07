@@ -1,9 +1,9 @@
 """Read-only Kiwoom mock account reader.
 
-This module deliberately returns a partial state only. It reads holdings and
-open orders using documented response fields, but does not construct an
-AccountSnapshot: available cash and today's complete P&L still need verified
-account API schemas before the order gate can be opened.
+This module deliberately returns a partial state only. It reads holdings,
+open orders, and broker-reported orderable cash, but does not construct an
+AccountSnapshot: today's complete P&L still needs verified account data before
+the order gate can be opened.
 """
 
 from __future__ import annotations
@@ -29,11 +29,11 @@ class PartialAccountState:
     observed_at: datetime
     holdings: dict[str, dict[str, int]]
     pending_orders: tuple[dict[str, Any], ...]
+    available_cash_krw: int
     complete: bool = False
     omitted_empty_lists: tuple[str, ...] = ()
     incomplete_reasons: tuple[str, ...] = (
-        "주문 가능 현금 TR 필드 검증 미완료",
-        "당일 실현 손익 TR 필드 검증 미완료",
+        "당일 실현 손익 및 보유 평가손익을 포함한 일중 손익 필드 미검증",
     )
 
 
@@ -108,6 +108,21 @@ class KiwoomMockAccountReader:
                 return rows
         raise AccountReadError(f"{api_id} 연속조회가 {self.max_pages}페이지 안에 끝나지 않았습니다.")
 
+    def _fetch_orderable_cash(self) -> int:
+        """Read kt00001's broker-reported cash order limit without enabling orders."""
+        values: list[int] = []
+        cont_yn, next_key = "N", ""
+        for _ in range(self.max_pages):
+            payload, cont_yn, next_key = self._post_page(
+                "kt00001", {"qry_tp": "2"}, cont_yn, next_key
+            )
+            values.append(_number(payload.get("ord_alow_amt"), "주문가능금액", allow_zero=True))
+            if cont_yn == "N":
+                if len(set(values)) != 1:
+                    raise AccountReadError("예수금 연속조회 페이지의 주문가능금액이 서로 다릅니다.")
+                return values[0]
+        raise AccountReadError(f"kt00001 연속조회가 {self.max_pages}페이지 안에 끝나지 않았습니다.")
+
     def fetch(self) -> PartialAccountState:
         self._omitted_empty_lists = []
         holding_rows = self._fetch_all(
@@ -116,12 +131,14 @@ class KiwoomMockAccountReader:
         order_rows = self._fetch_all(
             "ka10075", {"all_stk_tp": "0", "trde_tp": "0", "stex_tp": "1"}, "oso"
         )
+        available_cash = self._fetch_orderable_cash()
         holdings = self._parse_holdings(holding_rows)
         pending_orders = self._parse_open_orders(order_rows)
         return PartialAccountState(
             observed_at=datetime.now(timezone.utc),
             holdings=holdings,
             pending_orders=tuple(pending_orders),
+            available_cash_krw=available_cash,
             omitted_empty_lists=tuple(self._omitted_empty_lists),
         )
 
