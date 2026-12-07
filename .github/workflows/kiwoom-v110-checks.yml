@@ -1,0 +1,36 @@
+name: Kiwoom V110 safety checks
+
+on:
+  pull_request:
+    paths:
+      - "kiwoom_auto_trader_starter/**"
+      - ".github/workflows/kiwoom-v110-checks.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  readonly-validation:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: kiwoom_auto_trader_starter
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - name: Install validation dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Compile Python files without running the app
+        run: python -m compileall -q .
+      - name: Validate trade rows
+        run: python validate_audit_trade_rows.py
+      - name: Validate audit consistency
+        run: python validate_audit_consistency.py
+      - name: Run read-only V110 verifier
+        run: python verify_kiwoom_v110_readonly.py
+
