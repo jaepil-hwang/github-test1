@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import time
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import requests
 
@@ -30,10 +31,11 @@ class PartialAccountState:
     holdings: dict[str, dict[str, int]]
     pending_orders: tuple[dict[str, Any], ...]
     available_cash_krw: int
+    daily_pnl_krw: int
     complete: bool = False
     omitted_empty_lists: tuple[str, ...] = ()
     incomplete_reasons: tuple[str, ...] = (
-        "당일 실현 손익 및 보유 평가손익을 포함한 일중 손익 필드 미검증",
+        "kt00016 당일 평가손익과 전체 계좌 스냅샷의 모의 응답 검증 대기",
     )
 
 
@@ -123,6 +125,22 @@ class KiwoomMockAccountReader:
                 return values[0]
         raise AccountReadError(f"kt00001 연속조회가 {self.max_pages}페이지 안에 끝나지 않았습니다.")
 
+    def _fetch_daily_pnl(self) -> int:
+        """Read today's account return detail; this remains a display-only value until mock-verified."""
+        today = datetime.now(ZoneInfo("Asia/Seoul")).strftime("%Y%m%d")
+        values: list[int] = []
+        cont_yn, next_key = "N", ""
+        for _ in range(self.max_pages):
+            payload, cont_yn, next_key = self._post_page(
+                "kt00016", {"fr_dt": today, "to_dt": today}, cont_yn, next_key
+            )
+            values.append(_number(payload.get("evltv_prft"), "당일 평가손익", allow_zero=True, allow_signed=True))
+            if cont_yn == "N":
+                if len(set(values)) != 1:
+                    raise AccountReadError("당일 손익 연속조회 페이지의 평가손익이 서로 다릅니다.")
+                return values[0]
+        raise AccountReadError(f"kt00016 연속조회가 {self.max_pages}페이지 안에 끝나지 않았습니다.")
+
     def fetch(self) -> PartialAccountState:
         self._omitted_empty_lists = []
         holding_rows = self._fetch_all(
@@ -132,6 +150,7 @@ class KiwoomMockAccountReader:
             "ka10075", {"all_stk_tp": "0", "trde_tp": "0", "stex_tp": "1"}, "oso"
         )
         available_cash = self._fetch_orderable_cash()
+        daily_pnl = self._fetch_daily_pnl()
         holdings = self._parse_holdings(holding_rows)
         pending_orders = self._parse_open_orders(order_rows)
         return PartialAccountState(
@@ -139,6 +158,7 @@ class KiwoomMockAccountReader:
             holdings=holdings,
             pending_orders=tuple(pending_orders),
             available_cash_krw=available_cash,
+            daily_pnl_krw=daily_pnl,
             omitted_empty_lists=tuple(self._omitted_empty_lists),
         )
 
