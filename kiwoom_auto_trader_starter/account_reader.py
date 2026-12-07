@@ -31,12 +31,10 @@ class PartialAccountState:
     holdings: dict[str, dict[str, int]]
     pending_orders: tuple[dict[str, Any], ...]
     available_cash_krw: int
-    daily_pnl_krw: int
+    daily_pnl_krw: int | None
     complete: bool = False
     omitted_empty_lists: tuple[str, ...] = ()
-    incomplete_reasons: tuple[str, ...] = (
-        "kt00016 당일 평가손익과 전체 계좌 스냅샷의 모의 응답 검증 대기",
-    )
+    incomplete_reasons: tuple[str, ...] = ()
 
 
 class KiwoomMockAccountReader:
@@ -150,7 +148,20 @@ class KiwoomMockAccountReader:
             "ka10075", {"all_stk_tp": "0", "trde_tp": "0", "stex_tp": "1"}, "oso"
         )
         available_cash = self._fetch_orderable_cash()
-        daily_pnl = self._fetch_daily_pnl()
+        incomplete_reasons = [
+            "kt00016 평가손익의 모의 계좌 기준을 확인하기 전까지 주문 위험 계산에 사용할 수 없음"
+        ]
+        try:
+            daily_pnl = self._fetch_daily_pnl()
+        except (AccountReadError, requests.RequestException) as exc:
+            # A missing/temporarily unavailable P&L TR must not hide the other
+            # independently fetched account data. The state remains incomplete.
+            daily_pnl = None
+            incomplete_reasons.append(f"당일 평가손익 조회 불가: {exc}")
+        if self._omitted_empty_lists:
+            incomplete_reasons.append(
+                "선택 배열 생략으로 보유·미체결 빈 목록 여부를 확인할 수 없음"
+            )
         holdings = self._parse_holdings(holding_rows)
         pending_orders = self._parse_open_orders(order_rows)
         return PartialAccountState(
@@ -160,6 +171,7 @@ class KiwoomMockAccountReader:
             available_cash_krw=available_cash,
             daily_pnl_krw=daily_pnl,
             omitted_empty_lists=tuple(self._omitted_empty_lists),
+            incomplete_reasons=tuple(incomplete_reasons),
         )
 
     @staticmethod
